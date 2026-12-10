@@ -6,6 +6,7 @@ resources:
 - controlplane_v1beta1_k3kcontrolplane.yaml
 - infrastructure_v1beta1_k3kcluster.yaml
 - capi_cluster.yaml
+- capi_cluster_hcp.yaml
 - capi_cluster_class.yaml
 - cluster_class.yaml
 #+kubebuilder:scaffold:manifestskustomizesamples

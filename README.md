@@ -85,6 +85,56 @@ However, if you are changing values related to RBAC configuration or CRD fields,
 - In this project's repo, regenerate the CRDs and manifests (`make generate && make manifests`)
 - Start Tilt again
 
+## Usage
+
+The spec of a `K3kControlPlane` embeds the spec of a K3k [Cluster](https://github.com/rancher/k3k/blob/main/docs/crds/crds.md),
+so all the K3k options are available: `mode`, `servers`, `expose`, `persistence`, `sync` and so on.
+The [cluster templates](./templates) and the [samples](./config/samples) show how to use them.
+
+If K3k is not installed in the host cluster, the provider installs the latest stable release of the
+[K3k chart](https://github.com/rancher/k3k/tree/main/charts/k3k). The API follows the `main` branch of K3k, so a
+field can be newer than the K3k release running in the host cluster: such a field is dropped by the host cluster.
+
+### Hosted Control Plane (HCP) mode
+
+In `hcp` mode K3k only runs the K3s servers in the host cluster. It does not create any agent: the worker nodes are
+external machines that join the cluster with the K3s installer. This mode needs K3k v1.2.0 or later.
+
+The external nodes have to reach the API server, so expose it with `expose.nodePort` and set an address of the host
+cluster nodes in `tlsSANs`, or use `expose.loadBalancer`.
+
+The `hcp` cluster template uses a NodePort:
+
+```bash
+export CONTROL_PLANE_ENDPOINT_HOST=<address of a node of the host cluster>
+
+clusterctl generate cluster my-hcp --kubernetes-version v1.35.0 \
+  --from templates/cluster-template-hcp.yaml | kubectl apply -f -
+```
+
+Once the cluster is provisioned you can join a worker node:
+
+1. Get the URL of the API server from the management cluster:
+
+    ```bash
+    kubectl get clusters.cluster.x-k8s.io my-hcp \
+      -o jsonpath='https://{.spec.controlPlaneEndpoint.host}:{.spec.controlPlaneEndpoint.port}'
+    ```
+
+2. Get the token from the host cluster. The K3k cluster is in the `k3k-<control plane name>` namespace, unless
+   `hostTargetNamespace` is set:
+
+    ```bash
+    K3K_CLUSTER=$(kubectl get clusters.k3k.io -n k3k-my-hcp -o jsonpath='{.items[0].metadata.name}')
+    kubectl get secret -n k3k-my-hcp "k3k-${K3K_CLUSTER}-token" -o jsonpath='{.data.token}' | base64 -d
+    ```
+
+3. On the worker node, install K3s with the version of the servers:
+
+    ```bash
+    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.35.0+k3s1 K3S_URL=<url> K3S_TOKEN=<token> sh -
+    ```
+
 ## Project Distribution
 
 TODO: This project is in an unreleased, alpha state. As of now, there are no releases, or a supported way to install the

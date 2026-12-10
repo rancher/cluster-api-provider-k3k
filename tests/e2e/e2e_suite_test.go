@@ -19,9 +19,17 @@ import (
 	"sigs.k8s.io/cluster-api/test/framework"
 	"sigs.k8s.io/cluster-api/test/framework/bootstrap"
 	"sigs.k8s.io/cluster-api/test/framework/clusterctl"
+	"sigs.k8s.io/cluster-api/util/conditions"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	upstream "github.com/rancher/k3k/pkg/apis/k3k.io/v1beta1"
+	k3kcontroller "github.com/rancher/k3k/pkg/controller"
+	corev1 "k8s.io/api/core/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	controlplanev1 "github.com/rancher/cluster-api-provider-k3k/api/controlplane/v1beta1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -183,6 +191,8 @@ func setupBootstrapCluster(ctx context.Context, config *clusterctl.E2EConfig, us
 
 	scheme := runtime.NewScheme()
 	framework.TryAddDefaultSchemes(scheme)
+	Expect(controlplanev1.AddToScheme(scheme)).To(Succeed())
+	Expect(upstream.AddToScheme(scheme)).To(Succeed())
 	clusterProxy := framework.NewClusterProxy("bootstrap", kubeconfigPath, scheme)
 	Expect(clusterProxy).NotTo(BeNil(), "Failed to get a bootstrap cluster proxy")
 
@@ -213,52 +223,148 @@ func tearDown(ctx context.Context, bootstrapClusterProvider bootstrap.ClusterPro
 func noOpWaiter(ctx context.Context, input clusterctl.ApplyCustomClusterTemplateAndWaitInput, result *clusterctl.ApplyCustomClusterTemplateAndWaitResult) {
 }
 
-var _ = When("creating a Cluster from the cluster-template", func() {
-	It("works", func() {
-		specName := "cluster-template"
+// applyClusterTemplate creates a Cluster from the cluster-template of the given flavor, in a new namespace
+// that is deleted when the spec ends, and waits for it to be provisioned.
+func applyClusterTemplate(ctx context.Context, specName, flavor string, variables map[string]string) *clusterctl.ApplyClusterTemplateAndWaitResult {
+	logFolder := filepath.Join(artifactFolder, "clusters", bootstrapClusterProxy.GetName())
 
-		ctx := context.Background()
-		logFolder := filepath.Join(artifactFolder, "clusters", bootstrapClusterProxy.GetName())
+	By("Creating a namespace for the test")
 
-		By("Creating a namespace for the test")
+	namespace, cancelWatches := framework.CreateNamespaceAndWatchEvents(ctx, framework.CreateNamespaceAndWatchEventsInput{
+		Creator:   bootstrapClusterProxy.GetClient(),
+		ClientSet: bootstrapClusterProxy.GetClientSet(),
+		Name:      specName,
+		LogFolder: logFolder,
+	})
 
-		namespace, cancelWatches := framework.CreateNamespaceAndWatchEvents(ctx, framework.CreateNamespaceAndWatchEventsInput{
-			Creator:   bootstrapClusterProxy.GetClient(),
-			ClientSet: bootstrapClusterProxy.GetClientSet(),
-			Name:      specName,
-			LogFolder: logFolder,
-		})
-
-		defer cancelWatches()
-		defer framework.DeleteNamespace(ctx, framework.DeleteNamespaceInput{
+	DeferCleanup(cancelWatches)
+	DeferCleanup(func() {
+		framework.DeleteNamespace(ctx, framework.DeleteNamespaceInput{
 			Deleter: bootstrapClusterProxy.GetClient(),
 			Name:    namespace.Name,
 		})
+	})
 
-		input := clusterctl.ApplyClusterTemplateAndWaitInput{
-			ClusterProxy: bootstrapClusterProxy,
-			ConfigCluster: clusterctl.ConfigClusterInput{
-				Namespace:                namespace.Name,
-				ClusterName:              "cluster-" + utilrand.String(5),
-				ClusterctlConfigPath:     clusterctlConfigPath,
-				KubeconfigPath:           bootstrapClusterProxy.GetKubeconfigPath(),
-				InfrastructureProvider:   e2eConfig.GetVariableOrEmpty("INFRASTRUCTURE_PROVIDER"),
-				Flavor:                   e2eConfig.GetVariableOrEmpty("CONTROL_PLANE_FLAVOR"),
-				KubernetesVersion:        e2eConfig.GetVariableOrEmpty("KUBERNETES_VERSION"),
-				ControlPlaneMachineCount: ptr.To[int64](1),
-				WorkerMachineCount:       ptr.To[int64](1),
-				LogFolder:                logFolder,
-			},
-			WaitForClusterIntervals: e2eConfig.GetIntervals(specName, "wait-cluster"),
-			ControlPlaneWaiters: clusterctl.ControlPlaneWaiters{
-				WaitForControlPlaneInitialized:   noOpWaiter,
-				WaitForControlPlaneMachinesReady: noOpWaiter,
-			},
+	input := clusterctl.ApplyClusterTemplateAndWaitInput{
+		ClusterProxy: bootstrapClusterProxy,
+		ConfigCluster: clusterctl.ConfigClusterInput{
+			Namespace:                namespace.Name,
+			ClusterName:              "cluster-" + utilrand.String(5),
+			ClusterctlConfigPath:     clusterctlConfigPath,
+			KubeconfigPath:           bootstrapClusterProxy.GetKubeconfigPath(),
+			InfrastructureProvider:   e2eConfig.GetVariableOrEmpty("INFRASTRUCTURE_PROVIDER"),
+			Flavor:                   flavor,
+			KubernetesVersion:        e2eConfig.GetVariableOrEmpty("KUBERNETES_VERSION"),
+			ControlPlaneMachineCount: ptr.To[int64](1),
+			WorkerMachineCount:       ptr.To[int64](1),
+			ClusterctlVariables:      variables,
+			LogFolder:                logFolder,
+		},
+		WaitForClusterIntervals: e2eConfig.GetIntervals(specName, "wait-cluster"),
+		ControlPlaneWaiters: clusterctl.ControlPlaneWaiters{
+			WaitForControlPlaneInitialized:   noOpWaiter,
+			WaitForControlPlaneMachinesReady: noOpWaiter,
+		},
+	}
+
+	var result clusterctl.ApplyClusterTemplateAndWaitResult
+	clusterctl.ApplyClusterTemplateAndWait(ctx, input, &result)
+
+	return &result
+}
+
+// hostNodeIP returns the internal IP of a node of the cluster hosting the virtual clusters.
+func hostNodeIP(ctx context.Context) string {
+	var nodes corev1.NodeList
+	Expect(bootstrapClusterProxy.GetClient().List(ctx, &nodes)).To(Succeed())
+
+	for _, node := range nodes.Items {
+		for _, address := range node.Status.Addresses {
+			if address.Type == corev1.NodeInternalIP {
+				return address.Address
+			}
 		}
+	}
 
-		var result clusterctl.ApplyClusterTemplateAndWaitResult
-		clusterctl.ApplyClusterTemplateAndWait(ctx, input, &result)
+	Fail("no node with an internal IP found in the host cluster")
 
+	return ""
+}
+
+var _ = When("creating a Cluster from the cluster-template", func() {
+	It("works", func() {
+		ctx := context.Background()
+
+		result := applyClusterTemplate(ctx, "cluster-template", e2eConfig.GetVariableOrEmpty("CONTROL_PLANE_FLAVOR"), nil)
 		Expect(result.Cluster).ToNot(BeNil(), "The returned Cluster object should not be nil")
+	})
+})
+
+var _ = When("creating a Cluster from the hcp cluster-template", func() {
+	It("creates a hosted control plane", func() {
+		ctx := context.Background()
+		specName := "cluster-template-hcp"
+		hostClient := bootstrapClusterProxy.GetClient()
+		intervals := e2eConfig.GetIntervals(specName, "wait-cluster")
+
+		// the external nodes of an hcp cluster reach the servers through the nodes of the host cluster
+		nodeIP := hostNodeIP(ctx)
+
+		result := applyClusterTemplate(ctx, specName, "hcp", map[string]string{
+			"CONTROL_PLANE_ENDPOINT_HOST": nodeIP,
+		})
+		Expect(result.Cluster).ToNot(BeNil(), "The returned Cluster object should not be nil")
+
+		cluster := result.Cluster
+
+		By("Checking that the K3kControlPlane is ready")
+
+		var controlPlane controlplanev1.K3kControlPlane
+
+		Eventually(func(g Gomega) {
+			key := client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Spec.ControlPlaneRef.Name}
+			g.Expect(hostClient.Get(ctx, key, &controlPlane)).To(Succeed())
+			g.Expect(controlPlane.Status.Ready).To(BeTrue())
+		}, intervals...).Should(Succeed())
+
+		Expect(controlPlane.Spec.Mode).To(Equal(upstream.HCPClusterMode))
+
+		By("Checking that the K3k cluster is ready and runs in hcp mode")
+
+		var k3kCluster upstream.Cluster
+
+		Eventually(func(g Gomega) {
+			var k3kClusters upstream.ClusterList
+
+			g.Expect(hostClient.List(ctx, &k3kClusters, client.MatchingLabels{
+				"app.cattle.io/owner-name": controlPlane.Name,
+				"app.cattle.io/owner-ns":   controlPlane.Namespace,
+			})).To(Succeed())
+			g.Expect(k3kClusters.Items).To(HaveLen(1))
+
+			k3kCluster = k3kClusters.Items[0]
+			g.Expect(k3kCluster.Status.Phase).To(Equal(upstream.ClusterReady))
+		}, intervals...).Should(Succeed())
+
+		Expect(k3kCluster.Spec.Mode).To(Equal(upstream.HCPClusterMode))
+
+		By("Checking that the token for joining the external nodes is available")
+
+		var tokenSecret corev1.Secret
+
+		tokenSecretKey := client.ObjectKey{
+			Namespace: k3kCluster.Namespace,
+			Name:      k3kcontroller.SafeConcatNameWithPrefix(k3kCluster.Name, "token"),
+		}
+		Expect(hostClient.Get(ctx, tokenSecretKey, &tokenSecret)).To(Succeed())
+		Expect(tokenSecret.Data).To(HaveKey("token"))
+
+		By("Checking that the hosted control plane is reachable through the exposed endpoint")
+
+		Eventually(func(g Gomega) {
+			g.Expect(hostClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			g.Expect(cluster.Spec.ControlPlaneEndpoint.Host).To(Equal(nodeIP))
+			g.Expect(conditions.IsTrue(cluster, clusterv1.ClusterRemoteConnectionProbeCondition)).To(BeTrue())
+		}, intervals...).Should(Succeed())
 	})
 })
