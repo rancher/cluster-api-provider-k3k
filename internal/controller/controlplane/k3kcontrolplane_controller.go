@@ -114,6 +114,7 @@ func InitReconciler(ctx context.Context, mgr ctrl.Manager) error {
 //+kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;create
 //+kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update
 //+kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=namespaces;serviceaccounts,verbs=get;list;watch;create
 //+kubebuilder:rbac:groups="",resources=nodes;nodes/proxy,verbs=get;list;watch
 //+kubebuilder:rbac:groups="apps",resources=deployments,verbs=get;create
@@ -247,7 +248,8 @@ func (r *K3kControlPlaneReconciler) reconcileNormal(ctx context.Context, scope *
 	}
 
 	if controllerutil.AddFinalizer(scope.k3kControlPlane, finalizer) {
-		return ctrl.Result{Requeue: true}, r.Update(ctx, scope.k3kControlPlane)
+		// the update triggers a new reconciliation
+		return ctrl.Result{}, r.Update(ctx, scope.k3kControlPlane)
 	}
 
 	return ctrl.Result{}, nil
@@ -418,7 +420,7 @@ func (r *K3kControlPlaneReconciler) getKubeconfig(ctx context.Context, upstreamC
 		return nil, fmt.Errorf("unable to extract URL from specificed hostname: %s, %w", restConfig.Host, err)
 	}
 
-	return cfg.Generate(ctx, r.Host, upstreamCluster, u.Hostname(), 0)
+	return cfg.Generate(ctx, r.Host, upstreamCluster, u.Hostname())
 }
 
 // createKubeconfigSecret stores the kubeconfig into a secret which can be retrieved by CAPI later on

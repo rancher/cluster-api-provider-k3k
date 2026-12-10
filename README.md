@@ -12,7 +12,7 @@ This project allows the provisioning and management of K3k clusters using [CAPI]
 
 The following specify the minimum version requirement of each component:
 
-- Go v1.22
+- Go v1.27
 - Docker v24
 - Access to a Kubernetes cluster v1.25
 - Tilt v0.33.11
