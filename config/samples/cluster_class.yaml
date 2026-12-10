@@ -38,6 +38,16 @@ spec:
           format: int32
           type: integer
           default: 1
+    - name: mode
+      required: false
+      schema:
+        openAPIV3Schema:
+          description: Mode is the cluster provisioning mode. This field is immutable. Defaults to shared.
+          type: string
+          enum:
+          - shared
+          - virtual
+          - hcp
     - name: token
       required: false
       schema:
@@ -185,6 +195,19 @@ spec:
         path: /spec/template/spec/agents
         valueFrom:
           variable: agents
+  - name: mode
+    enabledIf: '{{ if .mode }}true{{ end }}'
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta1
+        kind: K3kControlPlaneTemplate
+        matchResources:
+          controlPlane: true
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/mode
+        valueFrom:
+          variable: mode
   - name: token
     enabledIf: '{{ if .token }}true{{ end }}'
     definitions:
