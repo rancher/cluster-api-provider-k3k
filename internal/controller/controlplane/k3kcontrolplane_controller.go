@@ -54,6 +54,9 @@ const (
 	ownerNameLabel      = "app.cattle.io/owner-name"
 	ownerNamespaceLabel = "app.cattle.io/owner-ns"
 	finalizer           = "app.cattle.io/upstream-remove"
+
+	// defaultHTTPSPort is the port of the server URLs that don't specify one.
+	defaultHTTPSPort = 443
 )
 
 type scope struct {
@@ -465,17 +468,14 @@ func (r *K3kControlPlaneReconciler) updateCluster(ctx context.Context, serverURL
 		return fmt.Errorf("unable to get k3k cluster %s/%s: %w", k3kObjectKey.Namespace, k3kObjectKey.Name, err)
 	}
 
-	k3kCluster = *k3kCluster.DeepCopy()
-	host := serverURL.Hostname()
-	k3kCluster.Spec.ControlPlaneEndpoint.Host = host
-	port := serverURL.Port()
-	if port != "" {
-		intPort, err := strconv.ParseInt(port, 10, 32)
-		if err != nil {
-			return fmt.Errorf("unable to cast port %s from string to int: %w", port, err)
-		}
-		k3kCluster.Spec.ControlPlaneEndpoint.Port = int32(intPort)
+	host, port, err := endpointFromURL(serverURL)
+	if err != nil {
+		return err
 	}
+
+	k3kCluster = *k3kCluster.DeepCopy()
+	k3kCluster.Spec.ControlPlaneEndpoint.Host = host
+	k3kCluster.Spec.ControlPlaneEndpoint.Port = port
 
 	if err := r.Update(ctx, &k3kCluster); err != nil {
 		return fmt.Errorf("unable to update k3kCluster %s with host and port: %w", k3kCluster.Name, err)
@@ -524,6 +524,22 @@ func serverURLFromKubeConfig(config *clientcmdapi.Config) (*url.URL, error) {
 		return nil, fmt.Errorf("serverURL was parsed, but was nil")
 	}
 	return serverURL, nil
+}
+
+// endpointFromURL returns the host and the port of the API server of the virtual cluster.
+// K3k leaves the port out of the URL when it's the default HTTPS one, but CAPI needs it to consider the endpoint valid.
+func endpointFromURL(serverURL *url.URL) (string, int32, error) {
+	port := serverURL.Port()
+	if port == "" {
+		return serverURL.Hostname(), defaultHTTPSPort, nil
+	}
+
+	intPort, err := strconv.ParseInt(port, 10, 32)
+	if err != nil {
+		return "", 0, fmt.Errorf("unable to cast port %s from string to int: %w", port, err)
+	}
+
+	return serverURL.Hostname(), int32(intPort), nil
 }
 
 func controlPlaneOwnerRef(controlPlane *controlplanev1.K3kControlPlane) metav1.OwnerReference {
