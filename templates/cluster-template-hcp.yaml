@@ -1,0 +1,37 @@
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: ${CLUSTER_NAME}
+  namespace: ${NAMESPACE}
+spec:
+  controlPlaneRef:
+    kind: K3kControlPlane
+    name: ${CLUSTER_NAME}
+    apiGroup: controlplane.cluster.x-k8s.io
+  infrastructureRef:
+    kind: K3kCluster
+    name: ${CLUSTER_NAME}
+    apiGroup: infrastructure.cluster.x-k8s.io
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta1
+kind: K3kCluster
+metadata:
+  name: ${CLUSTER_NAME}
+  namespace: ${NAMESPACE}
+spec: {}
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta1
+kind: K3kControlPlane
+metadata:
+  name: ${CLUSTER_NAME}
+  namespace: ${NAMESPACE}
+spec:
+  # Hosted Control Plane: K3k only runs the K3s servers, the worker nodes are external.
+  mode: hcp
+  servers: ${CONTROL_PLANE_MACHINE_COUNT:=1}
+  version: ${KUBERNETES_VERSION}-k3s1
+  # Address of the host cluster that the external worker nodes can reach.
+  tlsSANs:
+  - ${CONTROL_PLANE_ENDPOINT_HOST}
+  expose:
+    nodePort: {}

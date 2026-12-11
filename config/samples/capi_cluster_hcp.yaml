@@ -1,0 +1,35 @@
+# A virtual cluster in Hosted Control Plane (hcp) mode: K3k only runs the K3s servers
+# in the host cluster, the worker nodes are external and join with the K3s installer.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: capicluster-hcp-sample
+spec:
+  controlPlaneRef:
+    kind: K3kControlPlane
+    name: capicluster-hcp-sample
+    apiGroup: controlplane.cluster.x-k8s.io
+  infrastructureRef:
+    kind: K3kCluster
+    name: capicluster-hcp-sample
+    apiGroup: infrastructure.cluster.x-k8s.io
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta1
+kind: K3kCluster
+metadata:
+  name: capicluster-hcp-sample
+spec: {}
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta1
+kind: K3kControlPlane
+metadata:
+  name: capicluster-hcp-sample
+spec:
+  mode: hcp
+  servers: 1
+  version: v1.35.0-k3s1
+  # Replace with an address of the host cluster that the external worker nodes can reach.
+  tlsSANs:
+  - "<externally-reachable-node-ip-or-dns>"
+  expose:
+    nodePort: {}

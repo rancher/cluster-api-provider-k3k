@@ -59,6 +59,7 @@ providers:
     files:
     - sourcePath: "../../metadata.yaml"
     - sourcePath: "../../templates/cluster-template.yaml"
+    - sourcePath: "../../templates/cluster-template-hcp.yaml"
 
 variables:
   INFRASTRUCTURE_PROVIDER: "k3k"

@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.20.0
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: k3kcontrolplanetemplates.controlplane.cluster.x-k8s.io
 spec:
   group: controlplane.cluster.x-k8s.io
@@ -1072,7 +1072,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -1204,12 +1206,23 @@ spec:
                         description: |-
                           Agents specifies the number of K3s pods to run in agent (worker) mode.
                           Must be 0 or greater. Defaults to 0.
-                          This field is ignored in "shared" mode.
+                          This field is ignored in "shared" and "hcp" modes.
                         format: int32
                         type: integer
                         x-kubernetes-validations:
                         - message: invalid value for agents
                           rule: self >= 0
+                      allowedHostSchedulers:
+                        description: |-
+                          AllowedHostSchedulers is the list of host cluster schedulers that workloads can request
+                          with the "k3k.io/host-scheduler-name" annotation. It only applies to shared mode,
+                          where the requested scheduler is set on the Pod synced to the host cluster.
+                          Pods requesting a scheduler that is not in this list are not synced.
+                          This list is only checked against the annotation and has nothing to do with the
+                          Pod's spec.schedulerName field, which is still handled by the virtual cluster.
+                        items:
+                          type: string
+                        type: array
                       clusterCIDR:
                         description: |-
                           ClusterCIDR is the CIDR range for pod IPs.
@@ -1217,7 +1230,7 @@ spec:
                           This field is immutable.
                         type: string
                         x-kubernetes-validations:
-                        - message: clusterCIDR is immutable
+                        - message: field is immutable
                           rule: self == oldSelf
                       clusterDNS:
                         description: |-
@@ -1226,7 +1239,7 @@ spec:
                           This field is immutable.
                         type: string
                         x-kubernetes-validations:
-                        - message: clusterDNS is immutable
+                        - message: field is immutable
                           rule: self == oldSelf
                       customCAs:
                         description: CustomCAs specifies the cert/key pairs for custom
@@ -1254,7 +1267,7 @@ spec:
                                 - secretName
                                 type: object
                               etcdPeerCA:
-                                description: ETCDPeerCA specifies the etcd-peer-ca
+                                description: EtcdPeerCA specifies the etcd-peer-ca
                                   cert/key pair.
                                 properties:
                                   secretName:
@@ -1267,7 +1280,7 @@ spec:
                                 - secretName
                                 type: object
                               etcdServerCA:
-                                description: ETCDServerCA specifies the etcd-server-ca
+                                description: EtcdServerCA specifies the etcd-server-ca
                                   cert/key pair.
                                 properties:
                                   secretName:
@@ -1335,6 +1348,12 @@ spec:
                           Expose specifies options for exposing the API server.
                           By default, it's only exposed as a ClusterIP.
                         properties:
+                          annotations:
+                            additionalProperties:
+                              type: string
+                            description: Annotations specifies annotations to add
+                              to the generated Service.
+                            type: object
                           ingress:
                             description: Ingress specifies options for exposing the
                               API server through an Ingress.
@@ -1356,26 +1375,39 @@ spec:
                             properties:
                               etcdPort:
                                 description: |-
-                                  ETCDPort is the port on which the ETCD service is exposed when type is LoadBalancer.
+                                  EtcdPort is the port on which the Etcd service is exposed when type is LoadBalancer.
                                   If not specified, the default etcd 2379 port will be allocated.
                                   If 0 or negative, the port will not be exposed.
                                 format: int32
                                 type: integer
+                              loadBalancerClass:
+                                description: |-
+                                  LoadBalancerClass specifies the class of the load-balancer implementation for the exposed Service.
+                                  If not specified, the host cluster's default load-balancer implementation is used.
+                                  Once set, Kubernetes does not allow the Service's loadBalancerClass to change while its type remains LoadBalancer.
+                                type: string
+                                x-kubernetes-validations:
+                                - message: field is immutable
+                                  rule: self == oldSelf
                               serverPort:
                                 description: |-
                                   ServerPort is the port on which the K3s server is exposed when type is LoadBalancer.
-                                  If not specified, the default https 443 port will be allocated.
-                                  If 0 or negative, the port will not be exposed.
+                                  The default https 443 port is always allocated, since it's used by the internal components
+                                  to reach the server: if specified, the ServerPort is allocated as an additional port.
+                                  If 0 or negative, only the default https 443 port will be allocated.
                                 format: int32
                                 type: integer
                             type: object
+                            x-kubernetes-validations:
+                            - message: field loadBalancerClass is immutable once set
+                              rule: '!has(oldSelf.loadBalancerClass) || has(self.loadBalancerClass)'
                           nodePort:
                             description: NodePort specifies options for exposing the
                               API server through NodePort.
                             properties:
                               etcdPort:
                                 description: |-
-                                  ETCDPort is the port on each node on which the ETCD service is exposed when type is NodePort.
+                                  EtcdPort is the port on each node on which the Etcd service is exposed when type is NodePort.
                                   If not specified, a random port between 30000-32767 will be allocated.
                                   If out of range, the port will not be exposed.
                                 format: int32
@@ -1429,20 +1461,16 @@ spec:
                           are mirrored into the virtual cluster.
                         type: boolean
                       mode:
-                        allOf:
-                        - enum:
-                          - shared
-                          - virtual
-                        - enum:
-                          - shared
-                          - virtual
                         default: shared
-                        description: |-
-                          Mode specifies the cluster provisioning mode: "shared" or "virtual".
-                          Defaults to "shared". This field is immutable.
+                        description: Mode specifies the cluster provisioning mode.
+                          This field is immutable.
+                        enum:
+                        - shared
+                        - virtual
+                        - hcp
                         type: string
                         x-kubernetes-validations:
-                        - message: mode is immutable
+                        - message: field is immutable
                           rule: self == oldSelf
                       nodeSelector:
                         additionalProperties:
@@ -1470,15 +1498,253 @@ spec:
                             description: |-
                               StorageRequestSize is the requested size for the PVC.
                               This field is only relevant in "dynamic" mode.
+                              It must be greater than zero.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                             x-kubernetes-validations:
-                            - message: storageRequestSize is immutable
+                            - message: field is immutable
                               rule: self == oldSelf
+                            - message: storageRequestSize must be greater than zero
+                              rule: quantity(string(self)).isGreaterThan(quantity('0'))
                           type:
                             default: dynamic
                             description: Type specifies the persistence mode.
                             type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: field storageRequestSize is immutable once set
+                          rule: '!has(oldSelf.storageRequestSize) || has(self.storageRequestSize)'
+                      podSecurityContext:
+                        description: |-
+                          PodSecurityContext specifies custom PodSecurityContext to be added
+                          to the agent and server pods of the cluster in virtual or shared mode.
+                        properties:
+                          appArmorProfile:
+                            description: |-
+                              appArmorProfile is the AppArmor options to use by the containers in this pod.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            properties:
+                              localhostProfile:
+                                description: |-
+                                  localhostProfile indicates a profile loaded on the node that should be used.
+                                  The profile must be preconfigured on the node to work.
+                                  Must match the loaded name of the profile.
+                                  Must be set if and only if type is "Localhost".
+                                type: string
+                              type:
+                                description: |-
+                                  type indicates which kind of AppArmor profile will be applied.
+                                  Valid options are:
+                                    Localhost - a profile pre-loaded on the node.
+                                    RuntimeDefault - the container runtime's default profile.
+                                    Unconfined - no AppArmor enforcement.
+                                type: string
+                            required:
+                            - type
+                            type: object
+                          fsGroup:
+                            description: |-
+                              A special supplemental group that applies to all containers in a pod.
+                              Some volume types allow the Kubelet to change the ownership of that volume
+                              to be owned by the pod:
+
+                              1. The owning GID will be the FSGroup
+                              2. The setgid bit is set (new files created in the volume will be owned by FSGroup)
+                              3. The permission bits are OR'd with rw-rw----
+
+                              If unset, the Kubelet will not modify the ownership and permissions of any volume.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            format: int64
+                            type: integer
+                          fsGroupChangePolicy:
+                            description: |-
+                              fsGroupChangePolicy defines behavior of changing ownership and permission of the volume
+                              before being exposed inside Pod. This field will only apply to
+                              volume types which support fsGroup based ownership(and permissions).
+                              It will have no effect on ephemeral volume types such as: secret, configmaps
+                              and emptydir.
+                              Valid values are "OnRootMismatch" and "Always". If not specified, "Always" is used.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            type: string
+                          runAsGroup:
+                            description: |-
+                              The GID to run the entrypoint of the container process.
+                              Uses runtime default if unset.
+                              May also be set in SecurityContext.  If set in both SecurityContext and
+                              PodSecurityContext, the value specified in SecurityContext takes precedence
+                              for that container.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            format: int64
+                            type: integer
+                          runAsNonRoot:
+                            description: |-
+                              Indicates that the container must run as a non-root user.
+                              If true, the Kubelet will validate the image at runtime to ensure that it
+                              does not run as UID 0 (root) and fail to start the container if it does.
+                              If unset or false, no such validation will be performed.
+                              May also be set in SecurityContext.  If set in both SecurityContext and
+                              PodSecurityContext, the value specified in SecurityContext takes precedence.
+                            type: boolean
+                          runAsUser:
+                            description: |-
+                              The UID to run the entrypoint of the container process.
+                              Defaults to user specified in image metadata if unspecified.
+                              May also be set in SecurityContext.  If set in both SecurityContext and
+                              PodSecurityContext, the value specified in SecurityContext takes precedence
+                              for that container.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            format: int64
+                            type: integer
+                          seLinuxChangePolicy:
+                            description: |-
+                              seLinuxChangePolicy defines how the container's SELinux label is applied to all volumes used by the Pod.
+                              It has no effect on nodes that do not support SELinux or to volumes does not support SELinux.
+                              Valid values are "MountOption" and "Recursive".
+
+                              "Recursive" means relabeling of all files on all Pod volumes by the container runtime.
+                              This may be slow for large volumes, but allows mixing privileged and unprivileged Pods sharing the same volume on the same node.
+
+                              "MountOption" mounts all eligible Pod volumes with `-o context` mount option.
+                              This requires all Pods that share the same volume to use the same SELinux label.
+                              It is not possible to share the same volume among privileged and unprivileged Pods.
+                              Eligible volumes are in-tree FibreChannel and iSCSI volumes, and all CSI volumes
+                              whose CSI driver announces SELinux support by setting spec.seLinuxMount: true in their
+                              CSIDriver instance. Other volumes are always re-labelled recursively.
+
+                              If not specified, "MountOption" is used.
+
+                              This field affects only Pods that have SELinux label set, either in PodSecurityContext or in SecurityContext of all containers.
+
+                              All Pods that use the same volume should use the same seLinuxChangePolicy, otherwise some pods can get stuck in ContainerCreating state.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            type: string
+                          seLinuxOptions:
+                            description: |-
+                              The SELinux context to be applied to all containers.
+                              If unspecified, the container runtime will allocate a random SELinux context for each
+                              container.  May also be set in SecurityContext.  If set in
+                              both SecurityContext and PodSecurityContext, the value specified in SecurityContext
+                              takes precedence for that container.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            properties:
+                              level:
+                                description: Level is SELinux level label that applies
+                                  to the container.
+                                type: string
+                              role:
+                                description: Role is a SELinux role label that applies
+                                  to the container.
+                                type: string
+                              type:
+                                description: Type is a SELinux type label that applies
+                                  to the container.
+                                type: string
+                              user:
+                                description: User is a SELinux user label that applies
+                                  to the container.
+                                type: string
+                            type: object
+                          seccompProfile:
+                            description: |-
+                              The seccomp options to use by the containers in this pod.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            properties:
+                              localhostProfile:
+                                description: |-
+                                  localhostProfile indicates a profile defined in a file on the node should be used.
+                                  The profile must be preconfigured on the node to work.
+                                  Must be a descending path, relative to the kubelet's configured seccomp profile location.
+                                  Must be set if type is "Localhost". Must NOT be set for any other type.
+                                type: string
+                              type:
+                                description: |-
+                                  type indicates which kind of seccomp profile will be applied.
+                                  Valid options are:
+
+                                  Localhost - a profile defined in a file on the node should be used.
+                                  RuntimeDefault - the container runtime default profile should be used.
+                                  Unconfined - no profile should be applied.
+                                type: string
+                            required:
+                            - type
+                            type: object
+                          supplementalGroups:
+                            description: |-
+                              A list of groups applied to the first process run in each container, in
+                              addition to the container's primary GID and fsGroup (if specified).  If
+                              the SupplementalGroupsPolicy feature is enabled, the
+                              supplementalGroupsPolicy field determines whether these are in addition
+                              to or instead of any group memberships defined in the container image.
+                              If unspecified, no additional groups are added, though group memberships
+                              defined in the container image may still be used, depending on the
+                              supplementalGroupsPolicy field.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            items:
+                              format: int64
+                              type: integer
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          supplementalGroupsPolicy:
+                            description: |-
+                              Defines how supplemental groups of the first container processes are calculated.
+                              Valid values are "Merge" and "Strict". If not specified, "Merge" is used.
+                              (Alpha) Using the field requires the SupplementalGroupsPolicy feature gate to be enabled
+                              and the container runtime must implement support for this feature.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            type: string
+                          sysctls:
+                            description: |-
+                              Sysctls hold a list of namespaced sysctls used for the pod. Pods with unsupported
+                              sysctls (by the container runtime) might fail to launch.
+                              Note that this field cannot be set when spec.os.name is windows.
+                            items:
+                              description: Sysctl defines a kernel parameter to be
+                                set
+                              properties:
+                                name:
+                                  description: Name of a property to set
+                                  type: string
+                                value:
+                                  description: Value of a property to set
+                                  type: string
+                              required:
+                              - name
+                              - value
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          windowsOptions:
+                            description: |-
+                              The Windows specific settings applied to all containers.
+                              If unspecified, the options within a container's SecurityContext will be used.
+                              If set in both SecurityContext and PodSecurityContext, the value specified in SecurityContext takes precedence.
+                              Note that this field cannot be set when spec.os.name is linux.
+                            properties:
+                              gmsaCredentialSpec:
+                                description: |-
+                                  GMSACredentialSpec is where the GMSA admission webhook
+                                  (https://github.com/kubernetes-sigs/windows-gmsa) inlines the contents of the
+                                  GMSA credential spec named by the GMSACredentialSpecName field.
+                                type: string
+                              gmsaCredentialSpecName:
+                                description: GMSACredentialSpecName is the name of
+                                  the GMSA credential spec to use.
+                                type: string
+                              hostProcess:
+                                description: |-
+                                  HostProcess determines if a container should be run as a 'Host Process' container.
+                                  All of a Pod's containers must have the same effective HostProcess value
+                                  (it is not allowed to have a mix of HostProcess containers and non-HostProcess containers).
+                                  In addition, if HostProcess is true then HostNetwork must also be set to true.
+                                type: boolean
+                              runAsUserName:
+                                description: |-
+                                  The UserName in Windows to run the entrypoint of the container process.
+                                  Defaults to the user specified in image metadata if unspecified.
+                                  May also be set in PodSecurityContext. If set in both SecurityContext and
+                                  PodSecurityContext, the value specified in SecurityContext takes precedence.
+                                type: string
+                            type: object
                         type: object
                       priorityClass:
                         description: |-
@@ -1509,6 +1775,13 @@ spec:
                                 This might be in conflict with other options that affect the file
                                 mode, like fsGroup, and the result can be other mode bits set.
                               format: int32
+                              type: integer
+                            defaultUser:
+                              description: |-
+                                defaultUser is Optional: The owner UID of the created files by default.
+                                The defaultUser field is only used as a fallback when the item-level user field is unset.
+                                (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+                              format: int64
                               type: integer
                             items:
                               description: |-
@@ -1543,6 +1816,13 @@ spec:
                                       May not contain the path element '..'.
                                       May not start with the string '..'.
                                     type: string
+                                  user:
+                                    description: |-
+                                      user is Optional: The owner UID of the created file.
+                                      If specified, the item-level user field takes precedence over defaultUser.
+                                      (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+                                    format: int64
+                                    type: integer
                                 required:
                                 - key
                                 - path
@@ -1554,14 +1834,22 @@ spec:
                                 MountPath is the path within server and agent pods where the
                                 secret contents will be mounted.
                               type: string
+                            name:
+                              description: |-
+                                Name is the name of the secret mount volume that will be used
+                                as the name of volume and volume mount for the server or agent pod
+                                if empty then the secret name will be used instead.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                              type: string
                             optional:
                               description: optional field specify whether the Secret
                                 or its keys must be defined
                               type: boolean
                             role:
-                              description: |-
-                                Role is the type of the k3k pod that will be used to mount the secret.
-                                This can be 'server', 'agent', or 'all' (for both).
+                              description: Role is the type of the k3k pod that will
+                                be used to mount the secret.
                               enum:
                               - server
                               - agent
@@ -1582,8 +1870,8 @@ spec:
                         type: array
                       securityContext:
                         description: |-
-                          SecurityContext specifies custom SecurityContext to be added
-                          to the agent and server pods of the cluster in virtual or shared mode.
+                          SecurityContext specifies custom container SecurityContext to be added
+                          to the agent and server containers of the cluster in virtual or shared mode.
                           This option will override the SecurityContext set by default for virtual mode.
                         properties:
                           allowPrivilegeEscalation:
@@ -1655,7 +1943,6 @@ spec:
                               procMount denotes the type of proc mount to use for the containers.
                               The default value is Default which uses the container runtime defaults for
                               readonly paths and masked paths.
-                              This requires the ProcMountType feature flag to be enabled.
                               Note that this field cannot be set when spec.os.name is windows.
                             type: string
                           readOnlyRootFilesystem:
@@ -2740,7 +3027,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -2954,7 +3243,7 @@ spec:
                           This field is immutable.
                         type: string
                         x-kubernetes-validations:
-                        - message: serviceCIDR is immutable
+                        - message: field is immutable
                           rule: self == oldSelf
                       sync:
                         default: {}
@@ -2971,12 +3260,136 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
+                                type: object
+                            required:
+                            - enabled
+                            type: object
+                          endpointSlices:
+                            default:
+                              enabled: false
+                            description: EndpointSlices resources sync configuration.
+                            properties:
+                              enabled:
+                                default: false
+                                description: Enabled is an on/off switch for syncing
+                                  resources.
+                                type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              selector:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  Selector specifies set of labels of the resources that will be synced, if empty
+                                  then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             required:
                             - enabled
@@ -2997,12 +3410,64 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             required:
                             - enabled
@@ -3017,12 +3482,64 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             required:
                             - enabled
@@ -3037,12 +3554,64 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             required:
                             - enabled
@@ -3057,12 +3626,64 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             type: object
                           services:
@@ -3075,12 +3696,64 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             required:
                             - enabled
@@ -3095,12 +3768,64 @@ spec:
                                 description: Enabled is an on/off switch for syncing
                                   resources.
                                 type: boolean
+                              labelSelector:
+                                description: |-
+                                  LabelSelector is a set-based label selector of the resources that will be synced.
+                                  It is combined with Selector, and resources must match both to be synced.
+                                  If empty then all resources of the given type will be synced.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
                               selector:
                                 additionalProperties:
                                   type: string
                                 description: |-
                                   Selector specifies set of labels of the resources that will be synced, if empty
                                   then all resources of the given type will be synced.
+
+                                  Deprecated: use LabelSelector instead.
                                 type: object
                             required:
                             - enabled
@@ -3204,6 +3929,15 @@ spec:
                             type: object
                         type: object
                     type: object
+                    x-kubernetes-validations:
+                    - message: field mode is immutable once set
+                      rule: '!has(oldSelf.mode) || has(self.mode)'
+                    - message: field clusterCIDR is immutable once set
+                      rule: '!has(oldSelf.clusterCIDR) || has(self.clusterCIDR)'
+                    - message: field serviceCIDR is immutable once set
+                      rule: '!has(oldSelf.serviceCIDR) || has(self.serviceCIDR)'
+                    - message: field clusterDNS is immutable once set
+                      rule: '!has(oldSelf.clusterDNS) || has(self.clusterDNS)'
                 required:
                 - spec
                 type: object

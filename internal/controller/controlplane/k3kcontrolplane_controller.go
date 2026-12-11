@@ -54,6 +54,9 @@ const (
 	ownerNameLabel      = "app.cattle.io/owner-name"
 	ownerNamespaceLabel = "app.cattle.io/owner-ns"
 	finalizer           = "app.cattle.io/upstream-remove"
+
+	// defaultHTTPSPort is the port of the server URLs that don't specify one.
+	defaultHTTPSPort = 443
 )
 
 type scope struct {
@@ -114,6 +117,7 @@ func InitReconciler(ctx context.Context, mgr ctrl.Manager) error {
 //+kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;create
 //+kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update
 //+kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=namespaces;serviceaccounts,verbs=get;list;watch;create
 //+kubebuilder:rbac:groups="",resources=nodes;nodes/proxy,verbs=get;list;watch
 //+kubebuilder:rbac:groups="apps",resources=deployments,verbs=get;create
@@ -247,7 +251,8 @@ func (r *K3kControlPlaneReconciler) reconcileNormal(ctx context.Context, scope *
 	}
 
 	if controllerutil.AddFinalizer(scope.k3kControlPlane, finalizer) {
-		return ctrl.Result{Requeue: true}, r.Update(ctx, scope.k3kControlPlane)
+		// the update triggers a new reconciliation
+		return ctrl.Result{}, r.Update(ctx, scope.k3kControlPlane)
 	}
 
 	return ctrl.Result{}, nil
@@ -418,7 +423,7 @@ func (r *K3kControlPlaneReconciler) getKubeconfig(ctx context.Context, upstreamC
 		return nil, fmt.Errorf("unable to extract URL from specificed hostname: %s, %w", restConfig.Host, err)
 	}
 
-	return cfg.Generate(ctx, r.Host, upstreamCluster, u.Hostname(), 0)
+	return cfg.Generate(ctx, r.Host, upstreamCluster, u.Hostname())
 }
 
 // createKubeconfigSecret stores the kubeconfig into a secret which can be retrieved by CAPI later on
@@ -463,17 +468,14 @@ func (r *K3kControlPlaneReconciler) updateCluster(ctx context.Context, serverURL
 		return fmt.Errorf("unable to get k3k cluster %s/%s: %w", k3kObjectKey.Namespace, k3kObjectKey.Name, err)
 	}
 
-	k3kCluster = *k3kCluster.DeepCopy()
-	host := serverURL.Hostname()
-	k3kCluster.Spec.ControlPlaneEndpoint.Host = host
-	port := serverURL.Port()
-	if port != "" {
-		intPort, err := strconv.ParseInt(port, 10, 32)
-		if err != nil {
-			return fmt.Errorf("unable to cast port %s from string to int: %w", port, err)
-		}
-		k3kCluster.Spec.ControlPlaneEndpoint.Port = int32(intPort)
+	host, port, err := endpointFromURL(serverURL)
+	if err != nil {
+		return err
 	}
+
+	k3kCluster = *k3kCluster.DeepCopy()
+	k3kCluster.Spec.ControlPlaneEndpoint.Host = host
+	k3kCluster.Spec.ControlPlaneEndpoint.Port = port
 
 	if err := r.Update(ctx, &k3kCluster); err != nil {
 		return fmt.Errorf("unable to update k3kCluster %s with host and port: %w", k3kCluster.Name, err)
@@ -522,6 +524,22 @@ func serverURLFromKubeConfig(config *clientcmdapi.Config) (*url.URL, error) {
 		return nil, fmt.Errorf("serverURL was parsed, but was nil")
 	}
 	return serverURL, nil
+}
+
+// endpointFromURL returns the host and the port of the API server of the virtual cluster.
+// K3k leaves the port out of the URL when it's the default HTTPS one, but CAPI needs it to consider the endpoint valid.
+func endpointFromURL(serverURL *url.URL) (string, int32, error) {
+	port := serverURL.Port()
+	if port == "" {
+		return serverURL.Hostname(), defaultHTTPSPort, nil
+	}
+
+	intPort, err := strconv.ParseInt(port, 10, 32)
+	if err != nil {
+		return "", 0, fmt.Errorf("unable to cast port %s from string to int: %w", port, err)
+	}
+
+	return serverURL.Hostname(), int32(intPort), nil
 }
 
 func controlPlaneOwnerRef(controlPlane *controlplanev1.K3kControlPlane) metav1.OwnerReference {
