@@ -247,7 +247,8 @@ func (r *K3kControlPlaneReconciler) reconcileNormal(ctx context.Context, scope *
 	}
 
 	if controllerutil.AddFinalizer(scope.k3kControlPlane, finalizer) {
-		return ctrl.Result{Requeue: true}, r.Update(ctx, scope.k3kControlPlane)
+		// the update triggers a new reconciliation
+		return ctrl.Result{}, r.Update(ctx, scope.k3kControlPlane)
 	}
 
 	return ctrl.Result{}, nil
